@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101616">
+  <meta name="description" content="Review real A-League football tracking from above the pitch and over a player's shoulder. Follow players, measure space and replay passes.">
+  <title>Pitch Replay · Match workspace</title>
+  <link rel="canonical" href="https://pitch-replay-studio.acutestingray6.chatgpt.site/">
+  <link rel="icon" href="./mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./studio.css">
+  <script type="module" src="./studio.js"></script>
+</head>
+<body>
+<header class="mast"><div class="mast-inner">
+  <a href="./" class="brand" aria-label="Pitch Replay home"><img src="mark.svg" width="33" height="33" alt="">Pitch<span>Replay</span></a>
+  <nav aria-label="Workspace navigation"><button class="nav-active" id="workspace"><i data-icon="workspace"></i>Workspace</button><button id="library"><i data-icon="library"></i>Match library</button></nav>
+  <div class="mast-actions"><button class="icon-button" id="help" aria-label="Replay guide and keyboard shortcuts" title="Replay guide"><i data-icon="help"></i></button><button class="outline" id="share"><i data-icon="link"></i><span>Share moment</span></button></div>
+</div></header>
+<main id="main">
+  <div class="fixture"><div><div class="competition"><span class="comp-line"></span><span id="competition">A-League Men</span></div><h1 id="fixture">Match replay</h1><p class="match-meta" id="match-meta">Loading match information…</p></div>
+    <button class="outline" id="switch"><i data-icon="switch"></i>Switch match</button></div>
+  <div class="workgrid">
+    <div class="left-col">
+      <section class="panel replay" aria-label="Replay viewer">
+        <div class="section-head viewer-head"><h2><i data-icon="pitch"></i>Replay viewer</h2><div class="view-tabs" aria-label="View"><button id="top" aria-pressed="true"><i data-icon="top"></i>Top View</button><button id="shoulder" aria-pressed="false"><i data-icon="camera"></i>Player Shoulder</button></div></div>
+        <div class="viewport" id="viewport"><canvas id="scene" aria-label="Tactical pitch. Click a player to follow them."></canvas>
+          <div class="matchclock" title="Match clock"><span id="half">1H</span><strong id="clock">--:--</strong></div>
+          <button class="stage-option" id="trails" aria-pressed="false"><i data-icon="trail"></i>Trails</button>
+          <canvas id="minimap" hidden aria-label="Top View inset"></canvas>
+          <div class="stage-state" id="stage-state" role="status">Loading tracking…</div>
+        </div>
+        <div class="legend"><span><b class="dot home"></b><span id="home-code">Home</span></span><span><b class="dot away"></b><span id="away-code">Away</span></span><span><b class="dot selected"></b>Followed</span><span><b class="dot ball"></b>Ball</span><span class="pitch-size">105 × 68 m</span></div>
+        <div class="transport">
+          <div class="timeline"><input id="seek" type="range" min="0" max="4499" value="0" step="1" aria-label="Seek clip"><div id="ticks" aria-hidden="true"></div></div>
+          <div class="playrow"><button class="play" id="play" aria-label="Play" title="Play (Space)"><i data-icon="play"></i></button><button class="control" id="prev" aria-label="Previous frame" title="Previous frame (←)"><i data-icon="back"></i></button><button class="control" id="next" aria-label="Next frame" title="Next frame (→)"><i data-icon="next"></i></button>
+            <div class="time"><strong id="elapsed">0:00</strong><span>/</span><span id="duration">3:00</span></div>
+            <div class="play-tools"><label class="speedbox"><span class="sr">Playback speed</span><select id="rate"><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select></label><button id="loop" class="smallbtn" aria-pressed="false" title="Repeat five seconds around this frame"><i data-icon="loop"></i>Loop 5s</button></div>
+          </div></div>
+      </section>
+    </div>
+    <aside class="panel inspector"><div class="section-head"><h2><i data-icon="inspect"></i>Player inspector</h2></div>
+      <div class="inspector-inner">
+        <div class="identity"><div class="shirt" id="shirt"><span id="number">–</span></div><div class="identity-copy"><label class="sr" for="player">Follow a player</label><select id="player" title="Follow a player"></select><p id="player-team">Loading roster…</p></div></div>
+        <div class="metrics"><div><span>Ground speed</span><strong id="speed">–</strong><em>km/h</em></div><div><span>Ball distance</span><strong id="balldist">–</strong><em>m</em></div><div><span>Nearest opponent</span><strong id="opponent">–</strong><em>m</em></div><div><span title="Source joints that passed the export quality check on this frame">Retained joints</span><strong id="coverage">–</strong><em>/ 24</em></div></div>
+        <div class="graph-title"><h3>Speed history</h3><span>Last 10 s</span></div><canvas id="speed-chart" aria-label="Player ground speed over the last ten seconds"></canvas>
+        <div class="compare"><label for="compare"><i data-icon="ruler"></i>Measure separation</label><div class="compare-row"><select id="compare"></select><strong id="gap">—</strong></div></div>
+      </div>
+    </aside>
+  </div>
+  <section class="panel events-panel"><div class="section-head"><h2><i data-icon="event"></i>Match events</h2><button id="all-events" class="text-btn">Browse events <span id="event-count"></span></button></div><div class="eventstrip" id="eventstrip"></div></section>
+  <footer><div><img src="mark.svg" width="17" height="17" alt="">Pitch Replay</div><span>Tracking, body pose &amp; events from <a href="https://github.com/SkillCorner/opendata">SkillCorner Open Data</a></span><button id="data-info">Data &amp; credits</button></footer>
+</main>
+<dialog id="dialog" aria-labelledby="dialog-title"><div class="dialog-head"><h2 id="dialog-title"></h2><button class="icon-button" id="close" aria-label="Close"><i data-icon="close"></i></button></div><div id="dialog-body"></div></dialog>
+<div role="status" class="toast" id="toast" hidden></div>
+</body></html>
