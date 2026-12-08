@@ -1,10 +1,10 @@
+import {drawBall, drawBallShadow} from './shoulder-ball.js';
+import {groundedPlayerPose} from './grounded-pose.js';
+
 // All geometry is in pitch metres. The camera is the only step that converts it to pixels.
 const UP = [0, 0, 1];
 const TAU = 2 * Math.PI;
 const NEAR = 0.18;
-const SKIN = '#d4a685';
-const HAIR = '#39332f';
-const BOOT = '#252c31';
 const CHALK = '#dbe5cb';
 const clamp = (n, low, high) => Math.max(low, Math.min(high, n));
 const add = (a, b, t = 1) => [a[0] + t * b[0], a[1] + t * b[1], a[2] + t * b[2]];
@@ -17,11 +17,12 @@ function unit(v, fallback) {
   return m > 0.0001 ? [v[0]/m, v[1]/m, v[2]/m] : fallback;
 }
 
-function cameraFor(player, w, h) {
-  const forward = [Math.cos(player.heading), Math.sin(player.heading), 0];
+function cameraFor({eye, target}, w, h) {
+  const [dx, dy, dz] = subtract(target, eye);
+  const horizontal = Math.hypot(dx, dy);
+  const forward = unit([dx, dy, 0], [1, 0, 0]);
   const right = [forward[1], -forward[0], 0];
-  const tilt = 0.205;
-  const eye = add(add([player.x, player.y, 2.42], forward, -4.7), right, 0.79);
+  const tilt = Math.atan2(-dz, horizontal);
   const f = Math.min(h * 1.19, w * 0.94);
   const s = Math.sin(tilt), c = Math.cos(tilt);
   function camera(p) {
@@ -39,16 +40,17 @@ function cameraFor(player, w, h) {
   return { w, h, f, eye, right, forward, camera, project, screen, horizon: h / 2 - f * Math.tan(tilt) };
 }
 
-function intersectNear(a, b) {
-  return mix(a, b, (NEAR - a[2]) / (b[2] - a[2]));
+function intersectPlane(a, b, plane = NEAR) {
+  return mix(a, b, (plane - a[2]) / (b[2] - a[2]));
 }
-function clippedPolygon(cam, points) {
-  const vertices = points.map(cam.camera);
+// In world space z=0 is the turf; in camera space z=NEAR is the near plane.
+function clipAbove(vertices, plane = NEAR) {
+  if(vertices.every(p=>p[2]>=plane))return vertices;
   const visible = [];
   let prev = vertices[vertices.length - 1];
   for (const cur of vertices) {
-    if ((cur[2] < NEAR) !== (prev[2] < NEAR)) visible.push(cam.project(intersectNear(prev, cur)));
-    if (cur[2] >= NEAR) visible.push(cam.project(cur));
+    if ((cur[2] < plane) !== (prev[2] < plane)) visible.push(intersectPlane(prev, cur, plane));
+    if (cur[2] >= plane) visible.push(cur);
     prev = cur;
   }
   return visible;
@@ -63,7 +65,7 @@ function screenPolygon(ctx, pts, color) {
   ctx.fill();
 }
 function surface(ctx, cam, points, color) {
-  screenPolygon(ctx, clippedPolygon(cam, points), color);
+  screenPolygon(ctx, clipAbove(points.map(cam.camera)).map(cam.project), color);
 }
 function line(ctx, cam, points, color, width) {
   ctx.beginPath();
@@ -71,8 +73,8 @@ function line(ctx, cam, points, color, width) {
   for (let i = 1; i < points.length; i++) {
     const cur = cam.camera(points[i]);
     if (prev[2] >= NEAR || cur[2] >= NEAR) {
-      ctx.moveTo(...cam.project(prev[2] >= NEAR ? prev : intersectNear(prev, cur)));
-      ctx.lineTo(...cam.project(cur[2] >= NEAR ? cur : intersectNear(prev, cur)));
+      ctx.moveTo(...cam.project(prev[2] >= NEAR ? prev : intersectPlane(prev, cur)));
+      ctx.lineTo(...cam.project(cur[2] >= NEAR ? cur : intersectPlane(prev, cur)));
     }
     prev = cur;
   }
@@ -217,8 +219,15 @@ function drawGround(ctx, cam, length, width) {
   surface(ctx,cam,rect(-0.10,-0.10,0.10,0.10),CHALK);
 }
 
-// A ring of vertices describes one cross-section. Joining successive rings makes
-// sleeves, shorts and boots follow their actual joint-to-joint vectors.
+// All mesh dimensions are in metres.
+const FIGURE = {
+  thigh: [0.078, 0.052], shin: [0.052, 0.031],
+  upperArm: [0.053, 0.036], forearm: [0.039, 0.025],
+  shoulderNode: 0.059, hipNode: 0.059, kneeNode: 0.056,
+  ankleNode: 0.039, elbowNode: 0.042, wristNode: 0.031,
+  footNode: 0.019,
+  limb: '#bbcacc', node: '#394d53', head: '#d8e1df'
+};
 const circles=new Map();
 function circle(sides) {
   if(!circles.has(sides)) circles.set(sides,Array.from({length:sides},(_,j)=>{
@@ -240,175 +249,157 @@ function lit(color, normal) {
   }
   return swatches.get(color)[clamp(Math.round(10+19*dot(normal,light)),0,29)];
 }
+
 class Mesh {
-  constructor(cam, sides) {
-    this.cam=cam; this.sides=sides; this.faces=[];
+  constructor(cam, faces, sides) {
+    this.cam=cam; this.faces=faces; this.sides=sides;
   }
   face(points,color) {
-    const a=points[0], b=points[1], c=points[2];
-    const normal=cross(subtract(b,a),subtract(c,a));
+    const a=points[0], normal=cross(subtract(points[1],a),subtract(points[2],a));
     if(dot(normal,subtract(this.cam.eye,a))<=0) return;
-    const cameraPoints=points.map(this.cam.camera);
-    if(cameraPoints.every(p=>p[2]<NEAR)) return;
-    const screen=cameraPoints.every(p=>p[2]>=NEAR)?cameraPoints.map(this.cam.project):clippedPolygon(this.cam,points);
-    const depth=cameraPoints.reduce((n,p)=>n+p[2],0)/points.length;
-    this.faces.push({screen, depth, fill:lit(color,unit(normal,UP))});
+    const aboveGrass=clipAbove(points,0);
+    if(aboveGrass.length<3) return;
+    const vertices=clipAbove(aboveGrass.map(this.cam.camera));
+    if(vertices.length<3) return;
+    const depth=vertices.reduce((sum,v)=>sum+v[2],0)/vertices.length;
+    this.faces.push({depth, screen:vertices.map(this.cam.project), fill:lit(color,unit(normal,UP))});
   }
-  tube(rows, right, front, sides=this.sides) {
+  tube(rows, right, front, color) {
     let prev;
-    for(let i=0;i<rows.length;i++) {
-      const [center,rx,ry,color,across=right,ahead=front]=rows[i];
-      const row=circle(sides).map(([x,y])=>add(add(center,across,x*rx),ahead,y*ry));
+    for(const [center,rx,ry] of rows) {
+      const row=circle(this.sides).map(([x,y])=>add(add(center,right,x*rx),front,y*ry));
       if(!prev) this.face(row.slice().reverse(),color);
-      else for(let j=0;j<sides;j++) {
-        const k=(j+1)%sides;
-        this.face([prev[j],prev[k],row[k],row[j]],rows[i-1][3]);
+      else for(let j=0;j<row.length;j++) {
+        const k=(j+1)%row.length;
+        this.face([prev[j],prev[k],row[k],row[j]],color);
       }
       prev=row;
     }
-    this.face(prev,rows[rows.length-1][3]);
+    this.face(prev,color);
   }
-  limb(low,high,right,rings,sides=this.sides) {
-    const axis=unit(subtract(high,low),null);
+  limb(from,to,startRadius,endRadius,color=FIGURE.limb) {
+    if(!from||!to) return;
+    const axis=unit(subtract(to,from),null);
     if(!axis) return;
-    const front=unit(cross(axis,right),null)||unit(cross(axis,UP),[1,0,0]);
-    const across=cross(front,axis);
-    this.tube(rings.map(([t,r,thickness,color])=>[mix(low,high,t),r,thickness,color]),across,front,sides);
+    const right=unit(cross(Math.abs(axis[2])>.9?[0,1,0]:UP,axis),[1,0,0]);
+    this.tube([[from,startRadius*.76,startRadius*.76],
+      [mix(from,to,.14),startRadius,startRadius],
+      [mix(from,to,.84),endRadius,endRadius],
+      [to,endRadius*.76,endRadius*.76]],right,cross(axis,right),color);
   }
-  paint(ctx) {
-    this.faces.sort((a,b)=>b.depth-a.depth);
-    for(const face of this.faces) {
-      if(face.print) face.print(ctx); else screenPolygon(ctx,face.screen,face.fill);
-    }
+  node(point,radius,color=FIGURE.node) {
+    if(!point) return;
+    // Short latitude rings give joints a rounded silhouette and let each face
+    // occlude its neighbours independently in the scene-wide depth pass.
+    this.tube([[-.94,.34],[-.42,.91],[.42,.91],[.94,.34]].map(
+      ([height,width])=>[add(point,UP,height*radius),width*radius,width*radius]
+    ),[1,0,0],[0,1,0],color);
   }
 }
 
-function boot(mesh,ankle,toe,heel,smallToe,forward) {
-  const delta=toe&&subtract(toe,ankle);
-  const horizontal=delta&&Math.hypot(delta[0],delta[1]);
-  let axis=horizontal>0.055&&horizontal<0.36 ? unit([delta[0],delta[1],0],forward):forward;
-  let right=[axis[1],-axis[0],0], up=UP;
-  if(heel&&toe&&smallToe) {
-    const toToe=subtract(mix(toe,smallToe,0.5),heel);
-    const side=subtract(smallToe,toe);
-    const normal=unit(cross(side,toToe),null);
-    if(normal&&Math.abs(normal[2])>0.35&&Math.hypot(...toToe)>0.11) {
-      up=normal[2]<0?normal.map(v=>-v):normal;
-      axis=unit(toToe,axis); right=unit(cross(axis,up),right); up=cross(right,axis);
-    }
-  }
-  const sole=add(add(ankle,axis,0.053),up,-0.073);
-  sole[2]=Math.max(0.015+0.13*Math.abs(axis[2])+0.05*Math.abs(right[2]),sole[2]);
-  mesh.tube([[sole,.052,.132,'#c3c9bd'],[add(sole,up,.019),.056,.14,BOOT],
-    [add(sole,up,.047),.052,.135,BOOT],[add(ankle,up,.016),.042,.058,BOOT]],right,axis);
-}
-
-function torsoAxes(spine, r, fallback) {
-  const front=unit(cross(spine,r),fallback);
-  return [unit(cross(front,spine),r),front];
-}
-function addNumber(mesh, point, right, up, value, color) {
-  const cam=mesh.cam, p=cam.screen(point);
-  const x=cam.screen(add(point,right,0.125)), y=cam.screen(add(point,up,-0.15));
-  if(!p||!x||!y) return;
-  const depth=cam.camera(point)[2];
-  mesh.faces.push({depth:depth-0.026,print(ctx) {
+function torsoNumber(mesh, center, player, bodyRadius, pixelRatio) {
+  const cam=mesh.cam;
+  const frontOfChest=add(center,unit(subtract(cam.eye,center),UP),bodyRadius);
+  const v=cam.camera(frontOfChest);
+  if(v[2]<NEAR || player.number==null) return;
+  const [x,y]=cam.project(v);
+  const fontSize=clamp(.17*cam.f/v[2],9*pixelRatio,21*pixelRatio);
+  mesh.faces.push({depth:v[2]-.002, print(ctx) {
     ctx.save();
-    ctx.transform((x[0]-p[0])/18,(x[1]-p[1])/18,(y[0]-p[0])/22,(y[1]-p[1])/22,p[0],p[1]);
-    ctx.fillStyle=color; ctx.font='800 23px Arial, sans-serif';
-    ctx.textBaseline='middle'; ctx.textAlign='center'; ctx.fillText(String(value),0,0);
+    ctx.font='bold '+fontSize+'px Arial, sans-serif';
+    ctx.textBaseline='middle'; ctx.textAlign='center'; ctx.lineJoin='round';
+    ctx.strokeStyle='#eef4ee';ctx.lineWidth=fontSize*.17;ctx.strokeText(String(player.number),x,y);
+    ctx.fillStyle='#162629';ctx.fillText(String(player.number),x,y);
     ctx.restore();
   }});
 }
 
-function head(mesh,get,shoulders,bodyRight,forward,detailed) {
-  const center=get('headCenter') || add(shoulders,UP,0.225);
-  let right=bodyRight, front=forward, up=UP;
-  const le=get('lEye'), re=get('rEye'), la=get('lEar'), ra=get('rEar');
-  if(le&&re) {
-    const d=subtract(re,le), spacing=Math.hypot(d[0],d[1]);
-    if(spacing>0.03&&spacing<0.13) {
-      right=[d[0]/spacing,d[1]/spacing,0]; front=cross(UP,right);
-    }
-    if(la&&ra) {
-      const ears=subtract(ra,la), across=unit(ears,right);
-      const face=subtract(mix(le,re,.5),mix(la,ra,.5));
-      const vertical=unit(cross(across,face),null);
-      const width=Math.hypot(...ears), depth=Math.hypot(...cross(across,face));
-      if(width>0.10&&width<0.22&&depth>0.045&&depth<0.155&&vertical&&vertical[2]>.45) {
-        right=across; up=vertical; front=cross(up,right);
-      }
-    }
-  }
-  mesh.limb(shoulders,center,bodyRight,[[.08,.063,.067,SKIN],[.8,.058,.061,SKIN]]);
-  const chin=add(add(center,up,-.118),front,.018);
-  mesh.tube([[chin,.053,.066,SKIN],[add(center,up,-.072),.077,.091,SKIN],
-    [add(center,up,.021),.089,.102,SKIN],[add(center,up,.049),.091,.104,HAIR],
-    [add(center,up,.101),.080,.091,HAIR],[add(center,up,.135),.044,.054,HAIR]],right,front);
-  if(detailed) {
-    const nape=add(center,front,-.063);
-    mesh.tube([[add(nape,up,-.065),.043,.024,HAIR],[add(nape,up,-.02),.076,.040,HAIR],
-      [add(nape,up,.067),.077,.042,HAIR],[add(nape,up,.102),.060,.030,HAIR]],right,front);
-    for(const direction of [-1,1]) {
-      const ear=add(center,right,direction*.085);
-      mesh.tube([[add(ear,up,-.039),.011,.015,SKIN],[ear,.016,.023,SKIN],
-        [add(ear,up,.022),.011,.018,SKIN]],right,front,6);
-    }
-    const nose=add(center,front,.100);
-    mesh.tube([[add(nose,up,-.033),.017,.015,SKIN],[add(nose,up,-.017),.016,.025,SKIN],
-      [add(nose,up,.006),.009,.008,SKIN]],right,front,6);
-  }
+function addHead(mesh,get,shoulders,bodyRight,bodyForward,teamColor) {
+  const center=get('headCenter')||(shoulders&&add(shoulders,UP,.22));
+  if(!center)return;
+  const le=get('lEye'),re=get('rEye'),la=get('lEar'),ra=get('rEar'),nose=get('nose');
+  let right=bodyRight,up=UP;
+  if(la&&ra) right=unit(subtract(ra,la),right);
+  else if(le&&re) right=unit(subtract(re,le),right);
+  const face=le&&re&&la&&ra?subtract(mix(le,re,.5),mix(la,ra,.5)):nose&&subtract(nose,center);
+  const headUp=face&&unit(cross(right,face),null);
+  if(headUp&&headUp[2]>.45)up=headUp;
+  const front=unit(cross(up,right),bodyForward);
+  right=cross(front,up);
+  mesh.limb(shoulders,center,.038,.035);
+  mesh.tube([[add(center,up,-.115),.048,.061],[add(center,up,-.055),.076,.089],
+    [add(center,up,.036),.086,.10],[add(center,up,.103),.063,.076],
+    [add(center,up,.123),.029,.038]],right,front,FIGURE.head);
+  // A single small facing marker makes a measured head turn visible in profile.
+  if(nose)mesh.node(nose,.019,teamColor);
 }
 
-function playerMesh(cam,scene,player,depth) {
-  const get=name=>scene.pose(player.index,name);
-  const ls=get('lShoulder'), rs=get('rShoulder'), lh=get('lHip'), rh=get('rHip');
-  if(!ls||!rs||!lh||!rh) return null;
-  const shoulders=mix(ls,rs,.5), hips=mix(lh,rh,.5);
-  const look=[Math.cos(player.heading),Math.sin(player.heading),0];
-  const fallbackRight=[look[1],-look[0],0];
-  const spine=unit(subtract(shoulders,hips),UP);
-  const [right,forward]=torsoAxes(spine,unit(subtract(rs,ls),fallbackRight),look);
-  const [hipRight,hipForward]=torsoAxes(spine,unit(subtract(rh,lh),right),forward);
-  const size=cam.f*1.8/depth, detailed=size>65*cam.h/540;
-  const mesh=new Mesh(cam, detailed?10:6);
-  const home=player.teamId===scene.clip.homeId;
-  const jersey=home?scene.colors.home:scene.colors.away;
-  const shorts=home?'#294b60':'#663c41';
-  const trim=home?'#e1f4fc':'#ffddd1';
-  const socks=home?'#d4e6eb':'#f2d4c9';
-
+function playerMesh(cam,faces,scene,player,depth,pixelRatio) {
+  const get=groundedPlayerPose(scene.pose,player.index);
+  const ls=get('lShoulder'),rs=get('rShoulder'),lh=get('lHip'),rh=get('rHip');
+  const shoulders=ls&&rs&&mix(ls,rs,.5);
+  const hips=get('midHip')||(lh&&rh&&mix(lh,rh,.5));
+  const heading=[Math.cos(player.heading),Math.sin(player.heading),0];
+  const across=ls&&rs?subtract(rs,ls):[heading[1],-heading[0],0];
+  const spine=hips&&shoulders?unit(subtract(shoulders,hips),UP):UP;
+  const front=unit(cross(spine,across),heading);
+  const right=unit(cross(front,spine),[heading[1],-heading[0],0]);
+  const teamColor=player.teamId===scene.clip.homeId?scene.colors.home:scene.colors.away;
+  const detailed=1.8*cam.f/Math.max(NEAR,depth)>60*pixelRatio;
+  const mesh=new Mesh(cam,faces,detailed?8:5);
+  if(hips&&shoulders){
+    const w=clamp(Math.hypot(...across)*.45,.145,.205);
+    mesh.tube([[hips,w*.68,.090],[mix(hips,shoulders,.22),w*.79,.104],
+      [mix(hips,shoulders,.76),w,.123],[shoulders,w*.82,.097]],
+      right,front,teamColor);
+    torsoNumber(mesh,mix(hips,shoulders,.65),player,.13,pixelRatio);
+  }
   for(const side of ['l','r']) {
-    const h=side==='l'?lh:rh, s=side==='l'?ls:rs;
-    const k=get(side+'Knee'), a=get(side+'Ankle'), e=get(side+'Elbow'), w=get(side+'Wrist');
-    if(k&&a) {
-      mesh.limb(a,k,right,[[-.03,.040,.043,socks],[.19,.055,.058,socks],[.59,.068,.071,socks],
-        [.76,.060,.061,jersey],[.80,.062,.062,socks],[.85,.060,.059,SKIN],[1.03,.054,.064,SKIN]]);
-      mesh.limb(k,h,right,[[-.04,.053,.064,SKIN],[.28,.070,.079,SKIN],
-        [.48,.087,.09,shorts],[.51,.104,.105,shorts],[1.07,.106,.109,shorts]]);
-      boot(mesh,a,get(side+'BigToe'),get(side+'Heel'),get(side+'SmallToe'),look);
-    }
-    if(e&&w) {
-      mesh.limb(w,e,right,[[-.22,.030,.036,SKIN],[-.12,.036,.04,SKIN],[.05,.027,.030,SKIN],
-        [.53,.049,.046,SKIN],[1.05,.045,.045,SKIN]]);
-      mesh.limb(e,s,right,[[-.03,.044,.045,SKIN],[.43,.057,.059,SKIN],[.50,.071,.076,trim],
-        [.57,.076,.078,jersey],[.91,.084,.086,jersey],[1.09,.063,.071,jersey]]);
-    }
+    const hip=get(side+'Hip'),knee=get(side+'Knee'),ankle=get(side+'Ankle');
+    const shoulder=get(side+'Shoulder'),elbow=get(side+'Elbow'),wrist=get(side+'Wrist');
+    mesh.limb(hip,knee,...FIGURE.thigh);
+    mesh.limb(knee,ankle,...FIGURE.shin);
+    mesh.limb(shoulder,elbow,...FIGURE.upperArm);
+    mesh.limb(elbow,wrist,...FIGURE.forearm);
+    for(const [pt,r] of [[shoulder,FIGURE.shoulderNode],[elbow,FIGURE.elbowNode],[wrist,FIGURE.wristNode],
+        [hip,FIGURE.hipNode],[knee,FIGURE.kneeNode],[ankle,FIGURE.ankleNode]])mesh.node(pt,r);
+    const [heel,big,small]=['Heel','BigToe','SmallToe'].map(name=>get(side+name));
+    mesh.limb(ankle,heel,.030,.018);
+    mesh.limb(heel||ankle,big,.018,.014,teamColor);
+    mesh.limb(heel||ankle,small,.018,.012,teamColor);
+    for(const p of [heel,big,small])mesh.node(p,FIGURE.footNode,teamColor);
   }
-  const hipWidth=clamp(Math.hypot(...subtract(rh,lh))*.5+.058,.151,.231);
-  const shoulderWidth=clamp(Math.hypot(...subtract(rs,ls))*.5+.034,.192,.293);
-  mesh.tube([[add(hips,spine,-.105),hipWidth*.88,.104,shorts],[add(hips,spine,.07),hipWidth,.122,shorts]],hipRight,hipForward);
-  const chest=mix(hips,shoulders,.77);
-  mesh.tube([[mix(hips,shoulders,-.055),hipWidth*1.06,.122,jersey,hipRight,hipForward],
-    [mix(hips,shoulders,.21),hipWidth*.98,.119,jersey,hipRight,hipForward],
-    [chest,shoulderWidth*.95,.143,jersey],[shoulders,shoulderWidth*.93,.121,jersey],
-    [add(shoulders,spine,.033),.083,.079,trim],[add(shoulders,spine,.039),.067,.064,SKIN]],right,forward);
-  if(detailed&&dot(forward,subtract(cam.eye,chest))<0) {
-    const back=add(mix(hips,shoulders,.65),forward,-.143);
-    addNumber(mesh,back,right,spine,player.number,shorts);
+  addHead(mesh,get,shoulders,right,front,teamColor);
+}
+
+function queueJointMarker(cam, faces, firstPlayerFace, point, color, pixelRatio) {
+  const cameraPoint = cam.camera(point);
+  if (cameraPoint[2] < NEAR) return;
+  const [x, y] = cam.project(cameraPoint);
+  // Keep internal landmarks visible through the followed player's own mesh.
+  // Nearer players and the ball can still pass in front of the marker.
+  let depth = cameraPoint[2];
+  for (let i = firstPlayerFace; i < faces.length; i++) {
+    depth = Math.min(depth, faces[i].depth);
   }
-  head(mesh,get,shoulders,right,forward,detailed);
-  return mesh;
+  faces.push({depth, print(ctx) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(pixelRatio, pixelRatio);
+    ctx.beginPath();
+    ctx.arc(0, 0, 6, 0, TAU);
+    ctx.strokeStyle = '#17221b';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, 1.6, 0, TAU);
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.restore();
+  }});
 }
 
 function groundEllipse(ctx,cam,x,y,rx,ry,color,stroke=false) {
@@ -416,32 +407,6 @@ function groundEllipse(ctx,cam,x,y,rx,ry,color,stroke=false) {
   if(stroke) line(ctx,cam,[...points,points[0]],color,Math.max(1.3,cam.h/410));
   else surface(ctx,cam,points,color);
 }
-const ballPatches=[];
-for(let i=0;i<5;i++) {
-  const a=TAU*i/5;
-  ballPatches.push(unit([2*Math.cos(a),2*Math.sin(a),1],UP),
-    unit([2*Math.cos(a+Math.PI/5),2*Math.sin(a+Math.PI/5),-1],UP));
-}
-ballPatches.push(UP,[0,0,-1]);
-function drawBall(ctx,cam,ball) {
-  const c=[ball.x,ball.y,Math.max(.11,ball.z)], v=cam.camera(c);
-  if(v[2]<=NEAR) return;
-  const [x,y]=cam.project(v), r=Math.max(cam.f*.11/v[2],cam.h/650);
-  const grad=ctx.createRadialGradient(x-.3*r,y-.4*r,.08*r,x,y,r);
-  grad.addColorStop(0,'#fffff4'); grad.addColorStop(.68,'#f1efdf'); grad.addColorStop(1,'#9da79f');
-  ctx.fillStyle=grad; ctx.beginPath();ctx.arc(x,y,r,0,TAU);ctx.fill();
-  if(r<2*cam.h/540) return;
-  ctx.save();ctx.clip();
-  for(const normal of ballPatches) {
-    if(dot(normal,subtract(cam.eye,c))<=0) continue;
-    const right=unit(cross(normal,Math.abs(normal[2])>.9?[1,0,0]:UP),[0,1,0]);
-    const up=cross(normal,right);
-    const points=circle(5).map(([u,v])=>add(c,unit(add(add(normal,right,u*.31),up,v*.31),normal),.1102));
-    surface(ctx,cam,points,'#34413e');
-  }
-  ctx.restore();
-}
-
 // drawShoulder shares the same frame and player IDs as the overhead view.
 export function drawShoulder(canvas, scene) {
   const ctx=canvas.getContext('2d');
@@ -449,9 +414,10 @@ export function drawShoulder(canvas, scene) {
   if(!ctx||!player||!canvas.width||!canvas.height) return;
   ctx.save();
   ctx.setTransform(1,0,0,1,0,0);
-  const cam=cameraFor(player,canvas.width,canvas.height);
+  const cam=cameraFor(scene.camera,canvas.width,canvas.height);
   drawGround(ctx,cam,scene.clip.pitch?.length||105,scene.clip.pitch?.width||68);
-  const objects=[];
+  const faces=[];
+  const pixelRatio=canvas.width/(canvas.clientWidth||canvas.width);
   for(const p of scene.players) {
     const v=cam.camera([p.x,p.y,.96]);
     if(v[2]<NEAR-.8 || Math.abs(v[0])>v[2]*cam.w/(2*cam.f)+1.3 || Math.abs(v[1])>v[2]*cam.h/(2*cam.f)+1.3) continue;
@@ -459,22 +425,26 @@ export function drawShoulder(canvas, scene) {
     groundEllipse(ctx,cam,p.x+.035,p.y+.02,.29,.19,'#192e2630');
     if(p.id===scene.selectedId||p.id===scene.comparisonId)
       groundEllipse(ctx,cam,p.x,p.y,.59,.59,p.id===scene.selectedId?scene.colors.selected:'#eeeeea',true);
-    objects.push({depth:v[2],p});
+    const firstPlayerFace = faces.length;
+    playerMesh(cam,faces,scene,p,v[2],pixelRatio);
+    if (p.id === scene.selectedId && scene.highlightPoint) {
+      queueJointMarker(cam, faces, firstPlayerFace, scene.highlightPoint, scene.colors.selected, pixelRatio);
+    }
   }
-  if(scene.showTrails && scene.ballTrail?.length>1) {
-    const trail=scene.ballTrail.map(p=>[p.x,p.y,Math.max(.11,p.z)]);
-    line(ctx,cam,trail,'#e3f5bf99',Math.max(1,cam.h/370));
+  const center = scene.displayBall;
+  drawBallShadow(ctx, cam, center);
+  if (scene.showTrails && scene.ballTrail.length > 1) {
+    line(ctx, cam, scene.ballTrail, '#e3f5bf99', Math.max(1, cam.h / 370));
   }
-  const b=scene.ball;
-  const ballDepth=cam.camera([b.x,b.y,b.z])[2];
-  if(ballDepth>NEAR) {
-    groundEllipse(ctx,cam,b.x,b.y,.14,.14,'#20392c65');
-    objects.push({depth:ballDepth});
+  const cameraPoint = cam.camera(center);
+  if (cameraPoint[2] > NEAR) {
+    faces.push({depth: cameraPoint[2], print: context => drawBall(context, cam, cameraPoint, pixelRatio)});
   }
-  objects.sort((a,b)=>b.depth-a.depth);
-  for(const object of objects) {
-    if(object.p) playerMesh(cam,scene,object.p,object.depth)?.paint(ctx);
-    else drawBall(ctx,cam,b);
+  // Sort surfaces from every player together, including numbers and the ball.
+  faces.sort((a,b)=>b.depth-a.depth);
+  for(const face of faces){
+    if(face.print)face.print(ctx);
+    else screenPolygon(ctx,face.screen,face.fill);
   }
   ctx.restore();
 }
