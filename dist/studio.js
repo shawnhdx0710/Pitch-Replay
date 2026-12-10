@@ -1,11 +1,7 @@
 import { icon } from './icons.js';
 import { ClipData } from './clip-data.js';
 import { drawPitch } from './pitch.js';
-import { ShoulderBallTrack } from './shoulder-ball.js';
 import { drawShoulder } from './shoulder.js';
-import { groundedPlayerPose } from './grounded-pose.js';
-import { JOINTS, inspectPose, estimatedMetrics } from './pose-mechanics.js';
-import { ShoulderCameraTrack } from './shoulder-camera.js';
 
 const el = id => document.getElementById(id);
 const colors = {home:'#80c8f4', away:'#f49072', selected:'#d8fa69'};
@@ -20,8 +16,7 @@ const byId = id => state.clip.players.find(p=>p.id===id);
 const teamName = id => id===state.clip.homeId ? state.clip.home : state.clip.away;
 const pad = n => String(n).padStart(2,'0');
 const clock = seconds => Math.floor(seconds/60)+':'+pad(Math.floor(seconds%60));
-const fps = () => state.data?.fps || state.catalog.fps;
-const durationSeconds = clip => clip.count / (clip.fps || state.catalog.fps);
+const fps = () => state.catalog.fps;
 let toastTimer;
 function toast(message) {
   el('toast').textContent=message;
@@ -75,21 +70,20 @@ function follow(id) {
   state.graphKey=null;render();
 }
 function setControls(enabled) {
-  for(const id of ['top','shoulder','trails','seek','play','prev','next','rate','loop','player','compare','joint-select','all-events','share'])
+  for(const id of ['top','shoulder','trails','seek','play','prev','next','rate','loop','player','compare','all-events','share'])
     el(id).disabled=!enabled;
 }
 async function loadClip(clip,options={}) {
   state.controller?.abort();
-  state.cameraTrack=null;state.ballTrack=null;
   const controller=new AbortController();state.controller=controller;
   setPlaying(false);state.data=null;state.clip=clip;state.poseRequest=null;
   state.poseError=null;state.waiting=false;state.prefetch=null;state.loop=null;state.graphKey=null;state.eventKey=null;
   state.selectedId=clip.featuredId;state.comparisonId=null;
   el('loop').setAttribute('aria-pressed','false');
-  setControls(false);updatePoseInspector(null, 'Loading match tracking…');stageMessage('Loading match tracking…');
+  setControls(false);stageMessage('Loading match tracking…');
   el('fixture').replaceChildren(document.createTextNode(clip.home+' '),element('small','vs'),document.createTextNode(' '+clip.away));
   el('competition').textContent=clip.competition||'A-League Men';
-  el('match-meta').textContent=[dateOf(clip),clip.venue,durationSeconds(clip)+'-second clip'].filter(Boolean).join('  ·  ');
+  el('match-meta').textContent=[dateOf(clip),clip.venue,'3-minute clip'].filter(Boolean).join('  ·  ');
   el('half').textContent=clip.period+'H';
   el('home-code').textContent=clip.homeCode;el('away-code').textContent=clip.awayCode;
   el('eventstrip').replaceChildren();el('minimap').hidden=true;
@@ -98,14 +92,14 @@ async function loadClip(clip,options={}) {
     if(controller!==state.controller)return;
     state.data=data;
     const requested=Number(options.frame);
-    const frame=options.frame!=null && Number.isFinite(requested)?requested:(clip.landingFrame??0);
-    state.frame=clamp(Math.round(frame),0,clip.count-1);
+    const defaultFrame=clip.id==='1996435'?1541:0; // Sydney's completed pass at clip time 1:01.64.
+    state.frame=Number.isFinite(requested) && options.frame!=null?clamp(Math.round(requested),0,clip.count-1):defaultFrame;
     const requestedPlayer=byId(Number(options.player));
     const selected=requestedPlayer||byId(clip.featuredId);
     const paired=byId(Number(options.compare));
     if(paired && paired.id!==selected.id)state.comparisonId=paired.id;
-    el('seek').max=clip.count-1;el('duration').textContent=clock(durationSeconds(clip));
-    el('coverage-total').textContent='/ '+(clip.coverageTotal??clip.jointNames.filter(name=>name!=='headCenter').length);
+    else if(options.compare===undefined && selected.id===51646 && byId(973078))state.comparisonId=973078;
+    el('seek').max=clip.count-1;el('duration').textContent=clock(clip.count/fps());
     el('event-count').textContent=clip.events.length;
     el('ticks').replaceChildren();
     let prev=-1;
@@ -115,11 +109,10 @@ async function loadClip(clip,options={}) {
       const b=element('b',null);b.style.left=percent+'%';el('ticks').append(b);prev=percent;
     }
     selectOptions(el('player'));stageMessage('');
-    setControls(true);state.view=options.view==='top'?'top':'shoulder';
+    setControls(true);state.view=options.view==='shoulder'?'shoulder':'top';
     follow(selected.id);setView(state.view);
   } catch(error) {
     if(controller.signal.aborted)return;
-    updatePoseInspector(null, 'Match tracking unavailable.');
     stageMessage('Match tracking could not load.',()=>loadClip(clip,options));console.error(error);
   }
 }
@@ -186,77 +179,24 @@ function sizeCanvas(canvas) {
   const width=Math.max(1,Math.round(rect.width*scale)), height=Math.max(1,Math.round(rect.height*scale));
   if(canvas.width!==width || canvas.height!==height){canvas.width=width;canvas.height=height;}
 }
-function buffer(start, end) {
+function buffer(frame) {
   const source=state.data;
-  const key=source.poseChunks(start,end).join(':');
-  const blocking=state.view==='shoulder';
-  state.waiting=blocking;
-  if(state.poseError===key){
-    if(blocking && !el('stage-state').querySelector('button'))
-      stageMessage('Player poses could not load.',retryPoses);
-    return;
-  }
-  if(blocking && (el('stage-state').hidden || el('stage-state').querySelector('button')))
-    stageMessage('Loading player poses…');
+  const chunk=Math.floor(Math.floor(frame)/state.clip.chunkFrames);
+  const tail=Math.floor(Math.min(state.clip.count-1,Math.ceil(frame))/state.clip.chunkFrames);
+  const key=chunk+':'+tail;
+  state.waiting=true;
+  if(state.poseError===key)return;
   if(state.poseRequest===key)return;
-  state.poseRequest=key;state.poseError=null;
-  source.ensurePoses(start,end).then(()=>{
+  state.poseRequest=key;stageMessage('Loading player poses…');
+  source.ensurePoses(frame).then(()=>{
     if(source!==state.data || state.poseRequest!==key)return;
-    state.poseRequest=null;
-    if(state.waiting)state.lastTime=null;
-    state.waiting=false;render();
+    state.poseRequest=null;state.waiting=false;state.lastTime=null;render();
   }).catch(error=>{
-    if(source!==state.data || state.poseRequest!==key)return;
-    state.poseRequest=null;state.poseError=key;
-    if(state.view==='shoulder')setPlaying(false);
-    console.error(error);render();
+    if(source!==state.data || state.poseRequest!==key || state.view!=='shoulder')return;
+    state.poseRequest=null;state.poseError=key;setPlaying(false);
+    stageMessage('Player poses could not load.',()=>{state.poseError=null;render();});console.error(error);
   });
 }
-function retryPoses() {
-  state.poseError=null;render();
-}
-
-const mechanicsFields = [
-  ['leftKnee','mech-left-knee',0], ['rightKnee','mech-right-knee',0],
-  ['stanceWidth','mech-stance',2], ['hipHeight','mech-hip',2],
-  ['orientation','mech-orientation',0], ['trunkLean','mech-lean',0]
-];
-
-function setText(id,text) {
-  const node=el(id);
-  if(node.textContent!==text)node.textContent=text;
-}
-
-function formatMeasurement(value,places,estimated=false) {
-  if(!Number.isFinite(value))return '—';
-  // Suppress negative zero when a pitch coordinate rounds to zero.
-  const rounded=Number(value.toFixed(places));
-  return (estimated?'≈':'')+rounded.toFixed(places);
-}
-
-function updatePoseInspector(sample,status='') {
-  const joint=el('joint-select').value;
-  let measures,estimated;
-  if(sample?.ready){
-    const player=sample.players.find(p=>p.id===state.selectedId);
-    const get=groundedPlayerPose(sample.pose,player.index);
-    measures=inspectPose(get,joint,sample.ball);
-    estimated=estimatedMetrics(name=>sample.supported(player.index,name),joint);
-    if(!measures.point)status='This joint is unavailable in this frame.';
-  }
-  const point=measures?.point;
-  for(const [i,id] of ['joint-x','joint-y','joint-z'].entries())
-    setText(id,formatMeasurement(point?.[i],2));
-  setText('joint-quality',point && estimated.point?'≈ Reconstructed':'');
-  setText('joint-angle',formatMeasurement(measures?.angle,0,estimated?.angle));
-  for(const [key,id,places] of mechanicsFields)
-    setText(id,formatMeasurement(measures?.[key],places,estimated?.[key]));
-  setText('pose-status',status);
-  el('pose-status').hidden=!status;
-  el('pose-retry').hidden=!(state.view==='top' && !sample?.ready && state.poseError);
-  return point;
-}
-
 function chart(index,frame) {
   // Draw in clip time so seeking directly to a frame yields the same graph as playing to it.
   const key=[state.selectedId,Math.floor(frame/3),el('speed-chart').width].join(':');
@@ -282,31 +222,19 @@ function stats(sample) {
   el('opponent').textContent=opponent.toFixed(1);
   el('coverage').textContent=p.coverage;
   el('gap').textContent=pair?Math.hypot(p.x-pair.x,p.y-pair.y).toFixed(1)+' m':'—';
-  if(el('inspect-tracking').checked)chart(p.index,state.frame);
+  chart(p.index,state.frame);
 }
 function render() {
   if(!state.data)return;
   const sample=state.data.sample(state.frame), c=state.clip;
   const scene={...sample,frame:state.frame,clip:c,colors,selectedId:state.selectedId,comparisonId:state.comparisonId,showTrails:state.trails,trails:state.trails?state.data.trails(state.frame):new Map()};
-  const inspecting=el('inspect-pose').checked;
-  if(state.view==='top' && inspecting && !sample.ready)buffer(state.frame,state.frame);
-  if(inspecting)scene.highlightPoint=updatePoseInspector(sample,
-    sample.ready?'':state.poseError?'Player poses could not load.':'Loading player poses…');
+  scene.ballTrail=scene.trails.get('ball');
   if(state.view==='top'){
     if(!el('stage-state').hidden)stageMessage('');state.waiting=false;state.points=drawPitch(el('scene'),scene);
   }else{
-    if(!state.ballTrack)state.ballTrack=new ShoulderBallTrack(state.data);
-    const start=state.ballTrack.firstPoseFrame(state.frame,state.trails);
-    if(state.data.posesReady(start,state.frame)){
+    if(sample.ready){
       state.waiting=false;
       if(!el('stage-state').hidden)stageMessage('');
-      const index=scene.players.findIndex(p=>p.id===state.selectedId);
-      if(!state.cameraTrack || state.cameraTrack.playerIndex!==index){
-        state.cameraTrack=new ShoulderCameraTrack(state.data,index);
-      }
-      scene.camera=state.cameraTrack.at(state.frame);
-      scene.displayBall=state.ballTrack.at(state.frame);
-      scene.ballTrail=state.trails?state.ballTrack.trailAt(state.frame):[];
       drawShoulder(el('scene'),scene);
       const chunk=Math.floor(state.frame/c.chunkFrames);
       const nextChunk=chunk+1;
@@ -315,7 +243,7 @@ function render() {
         state.data.loadChunk(nextChunk).catch(()=>{}); // A required chunk still gets its normal retry on arrival.
       }
     }
-    else buffer(start,state.frame);
+    else buffer(state.frame);
     sizeCanvas(el('minimap'));state.miniPoints=drawPitch(el('minimap'),scene,{mini:true});
   }
   const index=Math.round(state.frame);
@@ -349,15 +277,10 @@ function modal(title,body) {
 }
 function library() {
   if(!state.catalog)return;
-  modal('Clip library',state.catalog.clips.map(c=>{
+  modal('Match library',state.catalog.clips.map(c=>{
     const button=element('button',null,'match-card');
-    const featured=c.players.find(player=>player.id===c.featuredId);
-    button.append(element('strong',featured.name+' in possession'),element('span',[c.home+' vs '+c.away,c.period+'H '+clock(c.startSeconds),durationSeconds(c)+' s'].join(' · ')));
-    button.onclick=()=>{
-      el('dialog').close();
-      if(state.clip!==c)location.hash=new URLSearchParams({clip:c.id,view:state.view}).toString();
-    };
-    return button;
+    button.append(element('strong',c.home+' vs '+c.away),element('span',[dateOf(c),c.venue,'3:00'].filter(Boolean).join(' · ')));
+    button.onclick=()=>{el('dialog').close();if(state.clip!==c)loadClip(c,{view:state.view});};return button;
   }));
 }
 function eventBrowser() {
@@ -372,18 +295,17 @@ function eventBrowser() {
 function guide(){
   modal('Replay guide',[
     element('h3','Follow the action'),element('p','Click a numbered marker in Top View or choose a player in the inspector. Switch to Player Shoulder to see their posture and keep an overhead reference in the corner.'),
-    element('h3','Inspect a joint'),element('p','Choose a joint in Pose analysis to mark its position in Player Shoulder. X and Y are pitch coordinates measured from the centre. Z is height above the pitch. A straight knee or elbow measures 180°. Switch to Tracking for speed history and player separation.'),
     element('h3','Playback'),element('p','Space plays or pauses. Left and right step one recorded frame. Press 1 for Top View and 2 for Player Shoulder. Use the speed menu for slow motion.'),
     element('h3','Review a moment'),element('p','Select an event to jump to its frame. Loop 5s repeats the five seconds around your playhead. Choose a second player to measure their separation. Share moment opens the same clip, view and players for another visitor.')
   ]);
 }
 function dataInfo(){
-  const p=element('p','This showcase uses A-League tracking and body pose published by SkillCorner. Event times come from its Dynamic Events feed. ');
+  const p=element('p','These two three-minute A-League clips use tracking and body pose published by SkillCorner. Event times come from its Dynamic Events feed. ');
   const link=element('a','SkillCorner Open Data');link.href='https://github.com/SkillCorner/opendata';p.append(link);
   const src=element('p',null);const raw=element('a','Body Pose dataset and terms');raw.href='https://huggingface.co/datasets/SkillCorner/opendata-bodypose';src.append(raw);
   const credits=element('p','Match review and browser replay by Shawn Han, building on the CMU 15-112 Pitch Replay project. ');
   const font=element('a','Barlow font license');font.href='fonts/OFL.txt';credits.append(font);
-  modal('Data & credits',[p,src,element('h3','How to read the inspector'),element('p','Ground speed uses the change in pitch position over nearby frames. Distances are measured horizontally in metres. Retained joints counts the source landmarks that passed the pose quality check for this player at the nearest recorded frame.'),element('p','Player Shoulder blends between recorded poses and fills missing joints for animation. Head direction is an estimate. The images contain no eye-gaze or communication measurements.'),credits]);
+  modal('Data & credits',[p,src,element('h3','How to read the inspector'),element('p','Ground speed uses the change in pitch position over nearby frames. Distances are measured horizontally in metres. Retained joints counts the exported source joints that passed the quality filter at the nearest recorded frame.'),element('p','Player Shoulder blends between recorded poses and fills missing joints for animation. Head direction is an estimate. The images contain no eye-gaze or communication measurements.'),credits]);
 }
 function pick(event,points){
   const rect=event.currentTarget.getBoundingClientRect();
@@ -399,23 +321,6 @@ el('dialog').addEventListener('click',event=>{if(event.target===el('dialog')){co
 el('top').onclick=()=>setView('top');el('shoulder').onclick=()=>setView('shoulder');
 el('scene').onclick=e=>{if(state.view==='top'&&state.data)pick(e,state.points);};
 el('minimap').onclick=e=>pick(e,state.miniPoints);
-const jointSelect=el('joint-select');
-for(const joint of JOINTS)jointSelect.add(new Option(joint.label,joint.name));
-jointSelect.value='lKnee';
-function selectJoint() {
-  const joint=JOINTS.find(item=>item.name===jointSelect.value);
-  el('joint-angle').parentElement.title=joint.angleHint
-    ? 'Included angle: '+joint.angleHint+'. A straight joint measures 180°.'
-    : 'No primary joint angle is defined for this landmark.';
-  render();
-}
-jointSelect.onchange=selectJoint;
-selectJoint();
-for(const id of ['inspect-pose','inspect-tracking'])el(id).onchange=()=>{
-  if(el('inspect-tracking').checked){sizeCanvas(el('speed-chart'));state.graphKey=null;}
-  render();
-};
-el('pose-retry').onclick=retryPoses;
 el('player').onchange=()=>follow(Number(el('player').value));
 el('compare').onchange=()=>{state.comparisonId=Number(el('compare').value)||null;render();};
 el('seek').oninput=()=>seek(Number(el('seek').value));
@@ -438,17 +343,12 @@ document.addEventListener('keydown',e=>{
   else if(e.key==='1'||e.key==='2')setView(e.key==='1'?'top':'shoulder');
   else if(e.key.toLowerCase()==='l')toggleLoop();
 });
-function openLinkedClip() {
-  const params=new URLSearchParams(location.hash.slice(1));
-  const requested=state.catalog.clips.find(c=>c.id===params.get('clip'));
-  // Old links can point outside the showcase. Open the featured moment in that case.
-  const options=params.has('clip') && !requested?{}:Object.fromEntries(params);
-  return loadClip(requested||state.catalog.clips[0],options);
-}
 window.addEventListener('hashchange',()=>{
   if(!state.catalog)return;
+  const params=new URLSearchParams(location.hash.slice(1));
+  const c=state.catalog.clips.find(x=>x.id===params.get('clip'))||state.catalog.clips[0];
   if(el('dialog').open)el('dialog').close();
-  openLinkedClip();
+  loadClip(c,Object.fromEntries(params));
 });
 document.addEventListener('visibilitychange',()=>{if(document.hidden)setPlaying(false);});
 new ResizeObserver(()=>{sizeCanvas(el('scene'));sizeCanvas(el('speed-chart'));state.graphKey=null;render();}).observe(el('viewport'));
@@ -458,8 +358,9 @@ async function start(){
     const response=await fetch('data/catalog.json');
     if(!response.ok)throw Error('Catalog '+response.status);
     state.catalog=await response.json();
-    for(const id of ['library','switch'])el(id).hidden=state.catalog.clips.length<2;
-    await openLinkedClip();
+    const params=new URLSearchParams(location.hash.slice(1));
+    const clip=state.catalog.clips.find(c=>String(c.id)===params.get('clip'))||state.catalog.clips[0];
+    await loadClip(clip,Object.fromEntries(params));
   }catch(error){console.error(error);stageMessage('The match library could not load.',start);}
 }
 start();

@@ -1,8 +1,9 @@
-// Coordinates are signed 16-bit centimetres. Tracking records can also contain
-// a 32-bit joint mask. Both use little-endian byte order. The renderer uses metres.
+// Each file stores signed, little-endian 16-bit values. Player and ball
+// positions are centimetres. The renderer works in metres.
 const INT16_BYTES = 2;
 const MISSING = -32768;
 const BALL_FIELDS = 3;
+const PLAYER_FIELDS = 4;
 const MAX_POSE_CHUNKS = 4;
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 const lerp = (first, second, t) => first + (second - first) * t;
@@ -54,8 +55,7 @@ export class ClipData {
   constructor(clip, signal) {
     this.clip = clip;
     this.fps = clip.fps || 25;
-    this.playerFields = clip.hasJointMask ? 6 : 4;
-    this.trackingStride = BALL_FIELDS + this.playerFields * clip.players.length;
+    this.trackingStride = BALL_FIELDS + PLAYER_FIELDS * clip.players.length;
     this.poseStride = clip.players.length * clip.jointNames.length * 3;
     this.joints = new Map(clip.jointNames.map((name, index) => [name, index]));
     this.cache = new Map();
@@ -115,40 +115,14 @@ export class ClipData {
     return task;
   }
 
-  poseChunks(start, end = start) {
-    const first = this.chunkNumber(this.framePair(start).first);
-    const last = this.chunkNumber(this.framePair(end).last);
-    return Array.from({length: last - first + 1}, (_, i) => first + i);
-  }
-
-  posesReady(start, end) {
-    const chunks = this.poseChunks(start, end);
-    this.required = new Set(chunks);
-    return chunks.every(number => this.cache.has(number));
-  }
-
-  ensurePoses(start, end = start) {
-    this.required = new Set(this.poseChunks(start, end));
+  ensurePoses(frame) {
+    const {first, last} = this.framePair(frame);
+    this.required = new Set([this.chunkNumber(first), this.chunkNumber(last)]);
     return Promise.all(Array.from(this.required, number => this.loadChunk(number)));
   }
 
   playerOffset(frame, index) {
-    return frame * this.trackingStride + BALL_FIELDS + index * this.playerFields;
-  }
-
-  // Tracking x/y gives the body root on the ground, including frames with no retained pose.
-  groundRootAt(frame, index) {
-    const offset = this.playerOffset(frame, index);
-    return {
-      x: word(this.tracking, offset) / 100,
-      y: word(this.tracking, offset + 1) / 100,
-      heading: word(this.tracking, offset + 2) / 10000
-    };
-  }
-
-  ballAtFrame(index) {
-    const start = index * this.trackingStride;
-    return [0, 1, 2].map(axis => word(this.tracking, start + axis) / 100);
+    return frame * this.trackingStride + BALL_FIELDS + index * PLAYER_FIELDS;
   }
 
   sample(frame) {
@@ -197,15 +171,7 @@ export class ClipData {
       };
       return [players[index].x + component(0), players[index].y + component(1), component(2)];
     };
-    // At an interpolated instant, both contributing frames must support a
-    // joint before the inspector calls its geometry source-supported.
-    const supported = (index, name) => {
-      const joint = this.joints.get(name);
-      if (!this.clip.hasJointMask || joint === undefined) return false;
-      const maskAt = frame => track.getUint32((this.playerOffset(frame, index) + 4) * INT16_BYTES, true);
-      return Boolean((maskAt(first) & maskAt(last)) & (1 << joint));
-    };
-    return {players, ball, pose, ready, supported};
+    return {players, ball, pose, ready};
   }
 
   speed(index, frame) {
@@ -232,7 +198,7 @@ export class ClipData {
       const coordinate = field => lerp(word(this.tracking, a + field), word(this.tracking, b + field), t) / 100;
       trails.get('ball').push({x: coordinate(0), y: coordinate(1), z: coordinate(2)});
       this.clip.players.forEach((player, index) => {
-        const offset = BALL_FIELDS + index * this.playerFields;
+        const offset = BALL_FIELDS + index * PLAYER_FIELDS;
         trails.get(player.id).push({x: coordinate(offset), y: coordinate(offset + 1), z: 0});
       });
       if (time === end) break;

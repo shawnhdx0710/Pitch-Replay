@@ -14,12 +14,12 @@
 <body>
 <header class="mast"><div class="mast-inner">
   <a href="./" class="brand" aria-label="Pitch Replay home"><img src="mark.svg" width="33" height="33" alt="">Pitch<span>Replay</span></a>
-  <nav aria-label="Workspace navigation"><button class="nav-active" id="workspace"><i data-icon="workspace"></i>Workspace</button><button id="library"><i data-icon="library"></i>Clip library</button></nav>
+  <nav aria-label="Workspace navigation"><button class="nav-active" id="workspace"><i data-icon="workspace"></i>Workspace</button><button id="library"><i data-icon="library"></i>Match library</button></nav>
   <div class="mast-actions"><button class="icon-button" id="help" aria-label="Replay guide and keyboard shortcuts" title="Replay guide"><i data-icon="help"></i></button><button class="outline" id="share"><i data-icon="link"></i><span>Share moment</span></button></div>
 </div></header>
 <main id="main">
   <div class="fixture"><div><div class="competition"><span class="comp-line"></span><span id="competition">A-League Men</span></div><h1 id="fixture">Match replay</h1><p class="match-meta" id="match-meta">Loading match information…</p></div>
-    <button class="outline" id="switch"><i data-icon="switch"></i>Switch clip</button></div>
+    <button class="outline" id="switch"><i data-icon="switch"></i>Switch match</button></div>
   <div class="workgrid">
     <div class="left-col">
       <section class="panel replay" aria-label="Replay viewer">
@@ -32,9 +32,9 @@
         </div>
         <div class="legend"><span><b class="dot home"></b><span id="home-code">Home</span></span><span><b class="dot away"></b><span id="away-code">Away</span></span><span><b class="dot selected"></b>Followed</span><span><b class="dot ball"></b>Ball</span><span class="pitch-size">105 × 68 m</span></div>
         <div class="transport">
-          <div class="timeline"><input id="seek" type="range" min="0" max="0" disabled value="0" step="1" aria-label="Seek clip"><div id="ticks" aria-hidden="true"></div></div>
+          <div class="timeline"><input id="seek" type="range" min="0" max="4499" value="0" step="1" aria-label="Seek clip"><div id="ticks" aria-hidden="true"></div></div>
           <div class="playrow"><button class="play" id="play" aria-label="Play" title="Play (Space)"><i data-icon="play"></i></button><button class="control" id="prev" aria-label="Previous frame" title="Previous frame (←)"><i data-icon="back"></i></button><button class="control" id="next" aria-label="Next frame" title="Next frame (→)"><i data-icon="next"></i></button>
-            <div class="time"><strong id="elapsed">0:00</strong><span>/</span><span id="duration">—</span></div>
+            <div class="time"><strong id="elapsed">0:00</strong><span>/</span><span id="duration">3:00</span></div>
             <div class="play-tools"><label class="speedbox"><span class="sr">Playback speed</span><select id="rate"><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select></label><button id="loop" class="smallbtn" aria-pressed="false" title="Repeat five seconds around this frame"><i data-icon="loop"></i>Loop 5s</button></div>
           </div></div>
       </section>
@@ -42,41 +42,9 @@
     <aside class="panel inspector"><div class="section-head"><h2><i data-icon="inspect"></i>Player inspector</h2></div>
       <div class="inspector-inner">
         <div class="identity"><div class="shirt" id="shirt"><span id="number">–</span></div><div class="identity-copy"><label class="sr" for="player">Follow a player</label><select id="player" title="Follow a player"></select><p id="player-team">Loading roster…</p></div></div>
-        <fieldset class="inspector-switch">
-          <legend class="sr">Inspector section</legend>
-          <label><input class="sr" id="inspect-pose" type="radio" name="inspector-section" checked aria-controls="pose-panel"><span>Pose analysis</span></label>
-          <label><input class="sr" id="inspect-tracking" type="radio" name="inspector-section" aria-controls="tracking-panel"><span>Tracking</span></label>
-        </fieldset>
-        <div id="pose-panel" class="pose-tools">
-          <section class="joint-module" aria-labelledby="joint-heading">
-            <div class="joint-heading"><h3 id="joint-heading"><label for="joint-select">Joint explorer</label></h3><span id="joint-quality"></span></div>
-            <div class="joint-choice"><select id="joint-select" disabled></select></div>
-            <dl class="joint-values">
-              <div><dt>X <small>m</small></dt><dd id="joint-x">—</dd></div>
-              <div><dt>Y <small>m</small></dt><dd id="joint-y">—</dd></div>
-              <div><dt>Z <small>m</small></dt><dd id="joint-z">—</dd></div>
-              <div title="Interior joint angle where defined. A straight knee or elbow measures 180°."><dt>Angle <small>°</small></dt><dd id="joint-angle">—</dd></div>
-            </dl>
-          </section>
-          <section class="movement-module" aria-labelledby="movement-heading">
-            <h3 id="movement-heading">Movement mechanics</h3>
-            <dl class="mechanics-values">
-              <div title="Hip–knee–ankle angle. A straight leg measures 180°."><dt>Left knee</dt><dd><span id="mech-left-knee">—</span><small>°</small></dd></div>
-              <div title="Hip–knee–ankle angle. A straight leg measures 180°."><dt>Right knee</dt><dd><span id="mech-right-knee">—</span><small>°</small></dd></div>
-              <div title="Horizontal distance between the ankles."><dt>Stance width</dt><dd><span id="mech-stance">—</span><small>m</small></dd></div>
-              <div title="Height of the pelvis above the pitch."><dt>Hip height</dt><dd><span id="mech-hip">—</span><small>m</small></dd></div>
-              <div title="Horizontal angle between the torso’s facing direction and the tracked ball. 0° faces the ball."><dt>Torso to ball</dt><dd><span id="mech-orientation">—</span><small>°</small></dd></div>
-              <div title="Angle of the pelvis-to-shoulders line from vertical. 0° is upright."><dt>Trunk lean</dt><dd><span id="mech-lean">—</span><small>°</small></dd></div>
-            </dl>
-          </section>
-          <p id="pose-status" class="pose-status" role="status" hidden></p>
-          <button id="pose-retry" class="text-btn" hidden>Retry poses</button>
-        </div>
-        <div id="tracking-panel" class="tracking-tools">
-        <div class="metrics"><div><span>Ground speed</span><strong id="speed">–</strong><em>km/h</em></div><div><span>Ball distance</span><strong id="balldist">–</strong><em>m</em></div><div><span>Nearest opponent</span><strong id="opponent">–</strong><em>m</em></div><div><span title="Source joints that passed the export quality check on this frame">Retained joints</span><strong id="coverage">–</strong><em id="coverage-total"></em></div></div>
+        <div class="metrics"><div><span>Ground speed</span><strong id="speed">–</strong><em>km/h</em></div><div><span>Ball distance</span><strong id="balldist">–</strong><em>m</em></div><div><span>Nearest opponent</span><strong id="opponent">–</strong><em>m</em></div><div><span title="Source joints that passed the export quality check on this frame">Retained joints</span><strong id="coverage">–</strong><em>/ 24</em></div></div>
         <div class="graph-title"><h3>Speed history</h3><span>Last 10 s</span></div><canvas id="speed-chart" aria-label="Player ground speed over the last ten seconds"></canvas>
         <div class="compare"><label for="compare"><i data-icon="ruler"></i>Measure separation</label><div class="compare-row"><select id="compare"></select><strong id="gap">—</strong></div></div>
-        </div>
       </div>
     </aside>
   </div>
